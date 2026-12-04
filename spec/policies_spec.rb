@@ -67,6 +67,22 @@ RSpec.describe Plumb do
     expect(Plumb.resolve_base_types(Types::String.where(size: 1..3))).to eq([::String])
   end
 
+  it 'resolves per-type policies after #where on a Data struct' do
+    # Unlike String/Array, a struct's #where is not optimised away, so its
+    # output type is the bare AttributeValueMatch.
+    file = Class.new(Types::Data) do
+      attribute :type, Types::String
+      attribute :size, Types::Integer
+    end
+    Plumb.policy :test_max_size, for_type: file do |type, n|
+      type.check('too big') { |v| v.size <= n }
+    end
+
+    type = file.where(type: 'pdf').policy(test_max_size: 10)
+    assert_result(type.resolve(file.new(type: 'pdf', size: 5)), file.new(type: 'pdf', size: 5), true)
+    assert_result(type.resolve(file.new(type: 'pdf', size: 20)), file.new(type: 'pdf', size: 20), false)
+  end
+
   it 'can register policies for given interfaces' do
     type = (Types::String | Types::Array).policy(the_size: 2)
     assert_result(type.resolve('ye'), 'ye', true)

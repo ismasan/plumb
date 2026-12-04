@@ -110,6 +110,10 @@ module Plumb
       return resolve_base_types(node.base) if node.base
 
       SemanticMatcher.matcher_domain(node.children.first)
+    when :attribute_value_match
+      # `#where` narrows its type, so its bases are that type's. Reached via
+      # `And#output_type` (eg. `#policy` after `#where`).
+      resolve_base_types(node.type)
     when :array, :tuple then [::Array]
     when :hash, :hash_map, :tagged_hash, :filtered_hash, :filtered_hash_map then [::Hash]
     when :stream then [::Enumerator]
