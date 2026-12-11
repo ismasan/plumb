@@ -138,7 +138,18 @@ RSpec.describe Types::Data do
     )
     nillable = Types::Data[foo: Types::String.nullable, count?: Integer]
     expect(nillable.new(foo: nil, count: 10).to_h).to eq(foo: nil, count: 10)
-    expect(nillable.new(foo: nil).to_h).to eq(foo: nil, count: nil)
+    expect(nillable.new(foo: nil).to_h).to eq(foo: nil)
+  end
+
+  specify '#to_h omits optional keys that were not given, and round-trips' do
+    klass = Types::Data[name: String, age?: Types::Integer.nullable]
+    absent = klass.new(name: 'Joe')
+    given_nil = klass.new(name: 'Joe', age: nil)
+
+    expect(absent.to_h).to eq(name: 'Joe')
+    expect(given_nil.to_h).to eq(name: 'Joe', age: nil)
+    expect(klass.new(absent.to_h)).to eq(absent)
+    expect(klass.new(given_nil.to_h)).to eq(given_nil)
   end
 
   specify '#to_hash' do
