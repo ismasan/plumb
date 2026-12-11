@@ -1179,10 +1179,10 @@ Types::Hash[_: Types::Any, Types::String[/^id_/] => Types::Integer]
 # => Plumb::TypeError: unreachable key type Types::String[/^id_/] ... earlier key type _ already matches every key it would
 ```
 
-Since a type in key position is always a pattern, use `Types::Any.value` for a literal key that is not a Symbol or String — including a Plumb type itself:
+Since a type in key position is always a pattern, use `Types::Value` for a literal key that is not a Symbol or String — including a Plumb type itself:
 
 ```ruby
-Types::Hash[Types::Any.value(Types::Symbol) => Types::Integer] # the key is the Types::Symbol object
+Types::Hash[Types::Value[Types::Symbol] => Types::Integer] # the key is the Types::Symbol object
 ```
 
 A typed key is **lenient**: input keys that don't match any declared or typed key follow the catch-all rule above (dropped by default). This is different from a homogeneous map (`Types::Hash[Types::Symbol, Types::Integer]`, a `HashMap` — note the comma, not `=>`), which is **strict** (a non-conforming key is an error). Both coerce keys through the key type. Use a `HashMap` for "every key/value has this type"; use typed keys for "keys shaped like this map to that".

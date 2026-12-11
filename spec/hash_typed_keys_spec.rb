@@ -78,6 +78,11 @@ RSpec.describe 'typed hash keys and the `_` catch-all' do
       assert_result(t.resolve({ 'b' => 'x', b: 'y' }), { b: 'x' }, true)
     end
 
+    it 'matches a Plumb type itself as a literal key via Types::Value' do
+      t = KTypes::Hash[KTypes::Value[KTypes::Symbol] => KTypes::Integer]
+      assert_result(t.resolve({ KTypes::Symbol => 1, foo: 2 }), { KTypes::Symbol => 1 }, true)
+    end
+
     it 'resolves matcher keys in #filtered' do
       t = KTypes::Hash[KTypes::Lax::Symbol => KTypes::Integer].filtered
       assert_result(t.resolve({ 'b' => 1, 'c' => 'nope' }), { b: 1 }, true)
