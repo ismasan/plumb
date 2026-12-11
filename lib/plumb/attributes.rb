@@ -83,7 +83,8 @@ module Plumb
     #   attribute :company, Company | Person do
     #
     # ## Optional Attributes
-    # Using `attribute?` allows for optional attributes. If the attribute is not present, it will be set to `Undefined`.
+    # Using `attribute?` allows for optional attributes. If the attribute is not present, its reader returns nil
+    # and #to_h omits the key.
     #
     #   attribute? :company, Company
     #
@@ -158,9 +159,12 @@ module Plumb
       end.join(' ')}>)
     end
 
+    # Optional keys that were never given are omitted, so #to_h round-trips through .new.
     # @return [Hash]
     def to_h
       self.class._schema._schema.keys.each.with_object({}) do |key, memo|
+        next if key.optional? && !attributes.key?(key.to_sym)
+
         key = key.to_sym
         value = attributes[key]
         val = case value
