@@ -557,8 +557,9 @@ module Plumb
 
         changed = false
         schema = type._schema.each_with_object({}) do |(key, field), acc|
-          mapped = visit(field, path + [key.literal? ? key.to_s : key.inspect])
-          wkey = wire_key(key)
+          field_path = path + [key.literal? ? key.to_s : key.inspect]
+          mapped = visit(field, field_path)
+          wkey = key.literal? ? wire_key(key) : matcher_wire_key(key, field_path)
           changed ||= !mapped.equal?(field) || !wkey.equal?(key)
           acc[wkey] = mapped
         end
@@ -576,6 +577,12 @@ module Plumb
 
         to, from = @direction == :decode ? [name, wire] : [wire, name]
         Key.new(to, optional: key.optional?, from:)
+      end
+
+      # A matcher key (`Types::Symbol => V`) rewrites like a HashMap key type.
+      def matcher_wire_key(key, path)
+        matcher = visit_map_key(key.matcher, path)
+        matcher.equal?(key.matcher) ? key : Key.new(matcher)
       end
 
       def wire_name(sym)

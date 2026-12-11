@@ -1036,7 +1036,7 @@ Types::Hash[
 
 ### Merging hash definitions
 
-Use `Types::Hash#+` to merge two definitions. Keys in the second hash override the first one's.
+Use `Types::Hash#+` to merge two definitions. Keys in the second hash override the first one's, and its [typed keys](#typed-keys) are tried before the first one's.
 
 ```ruby
 User = Types::Hash[name: Types::String, age: Types::Integer]
@@ -1067,6 +1067,16 @@ A [`_` catch-all](#undeclared-keys-and-the-_-catch-all) widens what survives, si
 ```ruby
 Types::Hash[a: Types::String, _: Types::Any] & Types::Hash[a: Types::String, b: Types::Integer]
 # => Hash[a: String, b: Integer]  (:b admitted via the left's catch-all)
+```
+
+More generally, a key declared on one side survives if a [typed key](#typed-keys) on the other side matches it (the first one that does, as when parsing), and typed keys on both sides intersect pairwise:
+
+```ruby
+Types::Hash[Types::String[/^id_/] => Types::Integer, _: Types::Any] & Types::Hash['id_a' => Types::Numeric]
+# => Hash['id_a' => Integer]
+
+Types::Hash[Types::Symbol => Types::String] & Types::Hash[Types::Symbol => Types::String[/x/]]
+# => Hash[Types::Symbol => String[/x/]]
 ```
 
 ### `Types::Hash#tagged_by`
@@ -1141,9 +1151,11 @@ InputHandler.parse(price: 100_000, name: 'iPhone 15', category: 'smartphones')
 
 The catch-all also shows up in generated JSON Schema as `additionalProperties`: `_: Any` → `{}` (anything), `_: Integer` → `{ "type": "integer" }`, and `_: Never` → `{ "not": {} }` (nothing allowed).
 
+`_` is shorthand for a [typed key](#typed-keys) of `Types::Any`, which matches every key: `Types::Hash[a: String, _: Types::Integer]` is the same type as `Types::Hash[a: String, Types::Any => Types::Integer]`. So `_` keeps undeclared keys exactly as they come; to convert them as well, use a typed key (eg. `Types::Symbol => Types::Any` through a [codec](#codecs)). One consequence of the shorthand: `_` cannot be declared as a literal key name.
+
 ### Typed keys
 
-Keys are not limited to symbols. A key can be any type or matcher, and it matches an input key via `key === other`. So you can key by String, or by a pattern, and mix them with a catch-all:
+Keys are not limited to symbols. A Symbol or String key is a literal name; any other key is a **type**, and matches every input key that type accepts. So you can key by String, or by a pattern, and mix them with a catch-all:
 
 ```ruby
 Types::Hash['name' => Types::String]                 # a String key
@@ -1151,7 +1163,29 @@ Types::Hash[Types::String[/^id_/] => Types::Integer, # keys matching /^id_/ hold
             _: Types::Any]                           # everything else passes through
 ```
 
-A typed key is **lenient**: input keys that don't match any declared or typed key follow the catch-all rule above (dropped by default). This is different from a homogeneous map (`Types::Hash[Types::Symbol, Types::Integer]`, a `HashMap` — note the comma, not `=>`), which is **strict** (a non-conforming key is an error) and coerces keys through the key type. Use a `HashMap` for "every key/value has this type"; use typed keys for "keys shaped like this map to that".
+A typed key emits each matching key **as its type resolves it**, so a coercing key type converts the keys it matches:
+
+```ruby
+Types::Hash[id: Types::Integer, Types::Lax::Symbol => Types::String].parse(id: 1, 'name' => 'Joe')
+# => { id: 1, name: 'Joe' }
+```
+
+Literal keys always take precedence: an input key a literal key consumed, or one that a typed key would convert into a declared key, is skipped. If two input keys convert to the same key, the first one wins.
+
+Typed keys are tried in the order they are declared, and the first one that accepts an input key handles it. A typed key that an earlier one already covers could never match, so declaring one raises:
+
+```ruby
+Types::Hash[_: Types::Any, Types::String[/^id_/] => Types::Integer]
+# => Plumb::TypeError: unreachable key type Types::String[/^id_/] ... earlier key type _ already matches every key it would
+```
+
+Since a type in key position is always a pattern, use `Types::Any.value` for a literal key that is not a Symbol or String — including a Plumb type itself:
+
+```ruby
+Types::Hash[Types::Any.value(Types::Symbol) => Types::Integer] # the key is the Types::Symbol object
+```
+
+A typed key is **lenient**: input keys that don't match any declared or typed key follow the catch-all rule above (dropped by default). This is different from a homogeneous map (`Types::Hash[Types::Symbol, Types::Integer]`, a `HashMap` — note the comma, not `=>`), which is **strict** (a non-conforming key is an error). Both coerce keys through the key type. Use a `HashMap` for "every key/value has this type"; use typed keys for "keys shaped like this map to that".
 
 ### `Types::Hash#filtered`
 
@@ -2061,7 +2095,18 @@ EncodedPerson.parse({ name: 'Joe', dates: Date.new(2024, 1, 1)..Date.new(2024, 2
 # => { 'name' => 'Joe', 'dates' => { 'from' => '2024-01-01', 'to' => '2024-02-01' } }
 ```
 
-Hash keys are rewritten like values: a Symbol key travels as whatever the codec encodes a Symbol to (a String, for both built-in codecs). Decoding reads `'name'` and emits `:name` — still accepting `:name` itself, with the wire key winning if both are present — and encoding emits `'name'`. `Types::Hash[Types::Symbol, V]` map keys rewrite the same way. A codec with no Symbol encoder leaves keys alone.
+Hash keys are rewritten like values: a Symbol key travels as whatever the codec encodes a Symbol to (a String, for both built-in codecs). Decoding reads `'name'` and emits `:name` — still accepting `:name` itself, with the wire key winning if both are present — and encoding emits `'name'`. `Types::Hash[Types::Symbol, V]` map keys and [typed keys](#typed-keys) rewrite the same way. A codec with no Symbol encoder leaves keys alone.
+
+So a typed key can declare how a codec should treat a hash's undeclared keys, while `_` keeps them as they are:
+
+```ruby
+Payload = Types::Hash[number: Types::Integer, Types::Symbol => Types::String]
+
+(Plumb::Codec::JSON >> Payload).parse('number' => 10, 'foo' => 'bar')
+# => { number: 10, foo: 'bar' }
+(Payload >> Plumb::Codec::JSON).parse(number: 10, foo: 'bar')
+# => { 'number' => 10, 'foo' => 'bar' }
+```
 
 `Codec.for(type)` returns both directions as a `[decoding, encoding]` pair:
 

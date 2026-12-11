@@ -25,6 +25,7 @@ module Plumb
       # leftover input keys. `_schema` stays the source of truth for ==/subtyping.
       @literal_fields = @_schema.select { |k, _| k.literal? }
       @matcher_fields = @_schema.reject { |k, _| k.literal? }
+      @literal_names = @literal_fields.each_key.to_h { |k| [k.to_key, true] }.freeze
       # [from, to] names of aliased keys (see Key#aliased?), renamed by #unalias.
       @aliases = @literal_fields.each_key.filter_map { |k| [k.from_key, k.to_key] if k.aliased? }.freeze
       # The `_` catch-all's value type, if present (there is at most one).
@@ -71,7 +72,7 @@ module Plumb
     def schema(*args)
       case args
       in [::Hash => hash]
-        self.class.new(schema: _schema.merge(wrap_keys_and_values(hash)))
+        self.class.new(schema: merge_rightmost_keys(_schema, wrap_keys_and_values(hash))).check_reachable_keys!
       in [key_type, value_type]
         HashMap.new(Composable.wrap(key_type), Composable.wrap(value_type))
       else
@@ -81,19 +82,17 @@ module Plumb
 
     alias [] schema
 
-    # Hash#merge keeps the left-side key in the new hash
-    # if they match via #hash and #eql?
-    # we need to keep the right-side key, because even if the key name is the same,
-    # it's optional flag might have changed
+    # Right side wins: its keys replace equal left keys, and its key types are
+    # tried before the left's (see #check_reachable_keys!).
     def +(other)
       other_schema = case other
                      when HashClass then other._schema
-                     when ::Hash then other
+                     when ::Hash then wrap_keys_and_values(other)
                      else
                        raise ArgumentError, "expected a HashClass or Hash, got #{other.class}"
                      end
 
-      self.class.new(schema: merge_rightmost_keys(_schema, other_schema))
+      self.class.new(schema: merge_rightmost_keys(_schema, other_schema)).check_reachable_keys!
     end
 
     # Intersects shared fields and any fields admitted by the other schema's
@@ -113,30 +112,46 @@ module Plumb
       return other if _schema.empty?
       return self if other._schema.empty?
 
-      my_catch = catch_all_type
-      their_catch = other.catch_all_type
       result = {}
 
-      non_catch_all_schema.each do |my_key, my_field|
+      literal_fields.each do |my_key, my_field|
         if (other_key = other.stored_key(my_key))
           # shared key: intersect fields; optionality from `other` (right wins).
           result[other_key] = my_field & other._schema[other_key]
-        elsif their_catch # kept only if the other side's catch-all admits it
-          result[my_key] = my_field & their_catch
+        elsif (theirs = other.guarantee_for(my_key.to_key)) # kept only if a key type of other claims it
+          result[my_key] = my_field & theirs
         end
       end
 
-      other.non_catch_all_schema.each do |their_key, their_field|
+      other.literal_fields.each do |their_key, their_field|
         next if stored_key(their_key) # already handled as a shared key
 
-        result[their_key] = their_field & my_catch if my_catch
+        mine = guarantee_for(their_key.to_key)
+        result[their_key] = their_field & mine if mine
+      end
+
+      # Key types meet pairwise, in (mine, theirs) order: the first pair matching
+      # a key is then the pair of each side's first match, as #call would pick.
+      matcher_fields.each do |my_key, my_field|
+        other.matcher_fields.each do |their_key, their_field|
+          key_type = my_key.matcher & their_key.matcher
+          next if key_type.is_a?(NeverClass)
+
+          key = Key.new(key_type)
+          field = my_field & their_field
+          next if result.key?(key) || (key.catch_all? && field.is_a?(AnyClass))
+
+          result[key] = field
+        end
       end
 
       # Preserve every non-Any constraint on unmatched keys. A closed side may drop
       # extras, but an open side still validates them; dropping its lone catch-all
       # would admit values that the open side rejects.
-      tail = my_catch && their_catch ? my_catch & their_catch : (my_catch || their_catch)
-      result[Key.new(Types::Any)] = tail if tail && !tail.is_a?(AnyClass)
+      if catch_all_type.nil? ^ other.catch_all_type.nil?
+        tail = catch_all_type || other.catch_all_type
+        result[Key.new(Types::Any)] = tail unless tail.is_a?(AnyClass)
+      end
 
       return Types::Never if result.empty? # two closed schemas that share nothing
 
@@ -178,16 +193,9 @@ module Plumb
             output[key_s] = r.value if r.valid?
           end
         end
-        unless @matcher_fields.empty?
-          input.each do |k, v|
-            next if output.key?(k)
-
-            match = @matcher_fields.find { |mk, _| mk.match?(k) }
-            next unless match
-
-            r = match[1].call(result.reset(v))
-            output[k] = r.value if r.valid?
-          end
+        each_matched_entry(input, output, result) do |key, field, v|
+          r = field.call(result.reset(v))
+          output[key] = r.value if r.valid?
         end
         result.valid!(output)
       end
@@ -243,21 +251,14 @@ module Plumb
       end
 
       # Pass 2 — leftover input keys against matcher keys (typed keys + the `_`
-      # catch-all), first match wins. Keys matching nothing are dropped (the
-      # non-inclusive default). Matcher keys never impose a required key.
-      unless @matcher_fields.empty?
-        input.each do |k, v|
-          next if output.key?(k)
-
-          match = @matcher_fields.find { |mk, _| mk.match?(k) }
-          next unless match
-
-          r = match[1].call(result.reset(v))
-          output[k] = r.value
-          unless r.valid?
-            errors ||= {}
-            errors[k] = r.errors
-          end
+      # catch-all). Keys matching nothing are dropped (the non-inclusive default).
+      # Matcher keys never impose a required key.
+      each_matched_entry(input, output, result) do |key, field, v|
+        r = field.call(result.reset(v))
+        output[key] = r.value
+        unless r.valid?
+          errors ||= {}
+          errors[key] = r.errors
         end
       end
 
@@ -303,7 +304,7 @@ module Plumb
     # type-check (the front-end/back-end coercion pattern).
     def accepted_type
       relaxed = _schema.each_with_object({}) do |(key, field), h|
-        h[key.accepted] = Plumb::Subtyping.accepted_type(field)
+        h[map_key_type(key.accepted) { |t| Plumb::Subtyping.accepted_type(t) }] = Plumb::Subtyping.accepted_type(field)
       end
       self.class.new(schema: relaxed)
     end
@@ -315,20 +316,54 @@ module Plumb
     # returns `self` and Subtyping.resolved_output reaches its fixpoint in one
     # step. Only field types change; keys and optionality are preserved.
     def output_type
+      changed = false
       resolved = _schema.each_with_object({}) do |(key, field), h|
-        h[key] = Plumb::Subtyping.resolved_output(field)
+        out_key = map_key_type(key) { |t| Plumb::Subtyping.resolved_output(t) }
+        out = Plumb::Subtyping.resolved_output(field)
+        changed ||= !out_key.equal?(key) || !out.equal?(field)
+        h[out_key] = out
       end
-      resolved.any? { |k, f| !f.equal?(_schema[k]) } ? self.class.new(schema: resolved) : self
+      changed ? self.class.new(schema: resolved) : self
     end
 
     protected
 
-    # The schema entries excluding the `_` catch-all (the named + typed keys).
-    def non_catch_all_schema = @_schema.reject { |k, _| k.catch_all? }
+    # A key type (not a literal key) mapped through `block`, as HashMap maps its
+    # key type; the same Key when unchanged.
+    def map_key_type(key)
+      return key if key.literal?
+
+      mapped = yield(key.matcher)
+      mapped.equal?(key.matcher) ? key : Key.new(mapped)
+    end
+
+    # Key types are tried in order, so one that an earlier key type already
+    # covers (compared by the keys each accepts) can never match. Run on
+    # user-built schemas only; internal rebuilds keep a checked order.
+    def check_reachable_keys!
+      seen = []
+      @matcher_fields.each_key do |key|
+        accepted = Plumb::Subtyping.accepted_type(key.matcher)
+        earlier = seen.find { |(_, a)| Plumb::Subtyping.subtype?(accepted, a) }
+        if earlier
+          raise Plumb::TypeError,
+                "unreachable key type #{key.inspect} in #{inspect}: " \
+                "earlier key type #{earlier[0].inspect} already matches every key it would"
+        end
+
+        seen << [key, accepted]
+      end
+      self
+    end
 
     # The Key instance stored in this schema that is eql? to `key` (so callers can
     # read the owning side's optionality), or nil.
     def stored_key(key) = @_schema.each_key.find { |k| k.eql?(key) }
+
+    # Returns the first matcher field that claims an undeclared key.
+    def guarantee_for(key_name)
+      @matcher_fields.find { |mk, _| mk.match?(key_name) }&.last
+    end
 
     private
 
@@ -348,16 +383,16 @@ module Plumb
       end
     end
 
-    # Returns the first matcher field that claims an undeclared key.
-    def guarantee_for(key_name)
-      @matcher_fields.find { |mk, _| mk.match?(key_name) }&.last
-    end
-
-    # Checks that self's open tail satisfies every matcher field in other.
+    # Keys no key type of self claims may hold anything (self is open), so each
+    # key type of other must either accept Any or only match keys self claims.
+    # Claimed keys are checked by #carried_keys_ok?.
     def tail_ok?(other)
       return true if closed? # no tail for `other`'s matcher keys to constrain
 
-      other.matcher_fields.all? { |_k, f| promises?(catch_all_type, f) }
+      other.matcher_fields.all? do |their_key, their_field|
+        their_field.is_a?(AnyClass) ||
+          @matcher_fields.any? { |mk, _| Plumb::Subtyping.subtype?(their_key.matcher, mk.matcher) }
+      end
     end
 
     # Tests whether an optional guarantee satisfies a requested field type.
@@ -383,13 +418,14 @@ module Plumb
       end
     end
 
-    # Tests literal overlap exactly; assumes two arbitrary matchers may overlap.
+    # Tests literal overlap exactly; two key types overlap unless their
+    # intersection is provably Never.
     def keys_may_overlap?(mine, theirs)
       return mine.eql?(theirs) if mine.literal? && theirs.literal?
       return theirs.match?(mine.to_key) if mine.literal?
       return mine.match?(theirs.to_key) if theirs.literal?
 
-      true
+      !(mine.matcher & theirs.matcher).is_a?(NeverClass)
     end
 
     def hashmap_subtype?(other)
@@ -424,6 +460,33 @@ module Plumb
       input
     end
 
+    # Yields each leftover input entry claimed by a matcher key, under the key as
+    # that matcher resolves it (so `Lax::Symbol => V` symbolizes). First matching
+    # matcher wins. Literal fields win a collision: an input key a literal field
+    # consumed, or one that resolves onto a literal or already-emitted key, is
+    # skipped. Uses `result` as scratch, like the value fields do.
+    def each_matched_entry(input, output, result)
+      return if @matcher_fields.empty?
+
+      input.each do |k, v|
+        next if @literal_names.key?(k)
+
+        field = nil
+        key = nil
+        @matcher_fields.each do |mk, f|
+          kr = mk.matcher.call(result.reset(k))
+          next unless kr.valid?
+
+          key = kr.value
+          field = f
+          break
+        end
+        next if field.nil? || @literal_names.key?(key) || output.key?(key)
+
+        yield key, field, v
+      end
+    end
+
     def _inspect
       %(Hash[#{_schema.map { |(k, v)| [k.inspect, v.inspect].join(': ') }.join(', ')}])
     end
@@ -438,14 +501,14 @@ module Plumb
       end
     end
 
-    def merge_rightmost_keys(hash1, hash2)
-      hash2.each.with_object(hash1.clone) do |(k, v), memo|
-        # assigning a key that already exist with #hash and #eql
-        # leaves the original key instance in place.
-        # but we want the hash2 key there, because its optionality could have changed.
-        memo.delete(k) if memo.key?(k)
-        memo[k] = v
-      end
+    # Right keys replace eql? left keys (Hash#merge would keep the left Key
+    # instance, and with it a stale optional flag). Key types go right-first.
+    def merge_rightmost_keys(left, right)
+      kept = left.reject { |k, _| right.key?(k) }
+      kept.select { |k, _| k.literal? }
+          .merge(right.select { |k, _| k.literal? })
+          .merge(right.reject { |k, _| k.literal? })
+          .merge(kept.reject { |k, _| k.literal? })
     end
   end
 

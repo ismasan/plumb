@@ -239,7 +239,7 @@ module Plumb
         # resolve against context and never reaches this branch.
         wrap(callable.to_composable)
       elsif callable.is_a?(::Hash)
-        HashClass.new(schema: callable)
+        HashClass.new.schema(callable)
       elsif callable.is_a?(::Array)
         element_type = case callable.size
                        when 0
