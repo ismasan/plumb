@@ -22,7 +22,11 @@ module Plumb
     def output_type
       l = @left.output_type
       r = @right.output_type
-      l.equal?(@left) && r.equal?(@right) ? self : Disjunction.build(l, r)
+      return self if l.equal?(@left) && r.equal?(@right)
+      # Branches converting to the same type (`Symbol | String >> Symbol`) produce just that type.
+      return l if l == r
+
+      Disjunction.build(l, r)
     end
 
     # A disjunction preserves the value only if EVERY branch does — a branch
