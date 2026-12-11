@@ -91,6 +91,12 @@ RSpec.describe 'typed hash keys and the `_` catch-all' do
       expect(Plumb::Subtyping.accepted_type(t)).to eq(KTypes::Hash[(KTypes::Symbol | KTypes::String) => KTypes::String])
     end
 
+    it 'collapses branches that convert to the same type' do
+      expect(Plumb::Subtyping.resolved_output(KTypes::Lax::Symbol)).to eq(KTypes::Symbol)
+      decoded = Plumb::Codec::JSON >> KTypes::Hash[KTypes::Symbol => KTypes::String]
+      expect(decoded.output_type.matcher_fields.keys.first.matcher).to eq(KTypes::Symbol)
+    end
+
     it 'outputs what the key type outputs' do
       key_type = Plumb::Subtyping.resolved_output(t).matcher_fields.keys.first.matcher
       expect(Plumb::Subtyping.subtype?(key_type, KTypes::Symbol)).to be(true)
@@ -253,6 +259,14 @@ RSpec.describe 'typed hash keys and the `_` catch-all' do
       expect do
         KTypes::Hash[name: KTypes::Integer, _: KTypes::Any] >> KTypes::Hash[KTypes::Symbol, KTypes::Integer]
       end.to raise_error(Plumb::TypeError)
+    end
+
+    it 'a HashMap only answers to fields whose keys it may produce' do
+      map = KTypes::Hash[KTypes::Symbol, KTypes::Integer]
+      expect(map <= KTypes::Hash[KTypes::Symbol => KTypes::Integer, KTypes::String => KTypes::String]).to be(true)
+      expect(map <= KTypes::Hash[name?: KTypes::Integer, 'x?' => KTypes::String]).to be(true)
+      expect(map <= KTypes::Hash[name?: KTypes::String]).to be(false)
+      expect(map <= KTypes::Hash[KTypes::Symbol => KTypes::String]).to be(false)
     end
 
     it 'a HashMap is a subtype of an open catch-all-only Hash when values fit' do

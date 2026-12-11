@@ -18,9 +18,9 @@ module Plumb
 
     # A HashMap is a Hash, so it is a subtype of the "any Hash" top — an
     # empty-schema HashClass like Types::Hash — or of an open catch-all-only
-    # HashClass `Hash[_: V]` when this map's value type is a subtype of `V` (the
-    # catch-all's Any key admits any map key). It is NOT a subtype of a HashClass
-    # that requires specific keys a map doesn't guarantee. Against another HashMap
+    # HashClass with only optional literal keys, when its value type fits every
+    # field whose key the map's key type may produce. It is NOT a subtype of a
+    # HashClass that requires specific keys a map doesn't guarantee. Against another HashMap
     # it is covariant in key and value types (handled by the default #subtype_of?).
     def subtype_of?(other)
       if other.is_a?(HashClass)
@@ -29,7 +29,10 @@ module Plumb
         # Maps constrain every value but do not guarantee any named key is present.
         return false if other.literal_fields.any? { |k, _| !k.optional? }
 
-        return other._schema.all? { |_k, field| Plumb::Subtyping.subtype?(@value_type, field) }
+        # Only fields whose keys this map's key type may produce constrain its values.
+        return other._schema.all? do |key, field|
+          !key_overlaps?(key) || Plumb::Subtyping.subtype?(@value_type, field)
+        end
       end
 
       super
@@ -60,6 +63,13 @@ module Plumb
     # The value you GET after re-mapping each key/value: both resolved to what
     # they produce (mirror of #accepted_type).
     def output_type = Plumb::Subtyping.map_children(self) { |c| Plumb::Subtyping.resolved_output(c) }
+
+    # Can this map's key type produce `key` (a HashClass Key)?
+    private def key_overlaps?(key)
+      return @key_type === key.to_key if key.literal?
+
+      !(@key_type & key.matcher).is_a?(NeverClass)
+    end
 
     def call(result)
       return result.invalid!(errors: 'must be a Hash') unless result.value.is_a?(::Hash)
