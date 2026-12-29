@@ -1676,17 +1676,17 @@ Using `attribute?` allows for optional attributes. If the attribute is not prese
 attribute? :company, Company
 ```
 
-### Before steps, symbolizing keys
+### Before and after steps
 
-The optional `.step` helper adds arbitrary Plumb steps to a Data constructor's internal pipeline.
+Use `.before` and `.after` to add arbitrary Plumb steps that run before or after a Data class' attributes are validated and coerced. Both take a type, any `#call(Result) => Result` object, or a block.
 
-This pipeline processes input data when initialising a Data instance.
+#### `.before`
 
-This example adds the built-in `Types::SymbolizedHash` type to make sure struct inputs are symbolised before processing.
+`.before` steps process the raw input. This example adds the built-in `Types::SymbolizedHash` type to make sure struct inputs are symbolised before processing.
 
 ```ruby
 class Person < Types::Data
-  step Types::SymbolizedHash
+  before Types::SymbolizedHash
   
   attribute :name, String
   attribute :age, Integer
@@ -1703,7 +1703,7 @@ Inline blocks can be registered as steps
 ```ruby
 class Person < Types::Data
   # upcase all values
-  step do |r|
+  before do |r|
     upcased = r.value.transform_values(&:upcase)
     r.valid upcased
   end
@@ -1717,7 +1717,43 @@ person.name # => 'JOE'
 person.last_name # => 'BLOGGS'
 ```
 
-A Data class steps are inherited to its child classes.
+If a `.before` step returns an invalid result, processing halts there and attributes are not validated.
+
+`.step` is an alias of `.before`.
+
+#### `.after`
+
+`.after` steps receive the Hash of coerced attributes. They only run if all attributes are valid, so they're a good place for validations that involve more than one attribute.
+
+```ruby
+class Period < Types::Data
+  attribute :from, Types::Date
+  attribute :to, Types::Date
+
+  after do |r|
+    r.value[:from] > r.value[:to] ? r.invalid(errors: { from: 'must be <= to' }) : r
+  end
+
+  after do |r|
+    r.value[:from].year == r.value[:to].year ? r : r.invalid(errors: 'must be within a year')
+  end
+end
+
+period = Period.new(from: Date.new(2025, 1, 1), to: Date.new(2024, 1, 1))
+period.valid? # => false
+period.errors # => { from: 'must be <= to', base: 'must be within a year' }
+
+# As with any other type, .resolve returns an invalid result and .parse raises
+Period.resolve(from: Date.new(2025, 1, 1), to: Date.new(2024, 1, 1)).valid? # => false
+```
+
+All `.after` steps run, even if a previous one failed, and their errors are merged. Errors that aren't a Hash are added under `:base`.
+
+An `.after` step can also change attributes by returning a valid result with a new Hash, which is merged into the current attributes. Return a new Hash instead of modifying `result.value` in place, as in-place changes are kept even if the step fails. The new values are not validated again. Steps run again on their own output when copying a struct using `#with`, so these changes should be idempotent.
+
+Steps don't run again when [attribute writers](#attribute-writers) are used. If a step failed, or was skipped because of invalid attributes, writers raise a `FrozenError`.
+
+Steps are inherited by child classes, and run before the child's own.
 
 ### Inheritance
 
