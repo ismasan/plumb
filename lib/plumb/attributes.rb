@@ -136,7 +136,8 @@ module Plumb
     attr_reader :errors, :attributes
 
     def initialize(attrs = {})
-      assign_attributes(self.class._pipeline.parse(attrs))
+      result = self.class._pipeline.resolve(attrs)
+      result.valid? ? assign_attributes(result.value) : halt_with(result)
       freeze
     end
 
@@ -145,7 +146,7 @@ module Plumb
     end
 
     # @return [Boolean]
-    def valid? = !errors || errors.none?
+    def valid? = !@halted && (!errors || errors.none?)
 
     # @param attrs [Hash]
     # @return [Plumb::Attributes]
@@ -197,6 +198,14 @@ module Plumb
 
     def prepare_attributes(attrs) = attrs
 
+    # A step failed, so the schema never ran. Step errors can be any shape, even nil,
+    # hence the flag. Attributes are frozen: writing one can't fix a failed step.
+    def halt_with(result)
+      @halted = true
+      @errors = result.errors
+      @attributes = (result.value.is_a?(::Hash) ? result.value.dup : {}).freeze
+    end
+
     # @see ._build_validated
     def _assign_validated(attrs)
       @errors = {}
@@ -215,6 +224,8 @@ module Plumb
 
       # Add a step to the processing pipeline that runs before attribute validation.
       # This allows you to transform or validate the input data before it's assigned to attributes.
+      # An invalid step halts: attributes are not validated, and the instance (or result)
+      # is invalid with the step's errors.
       #
       # @param st [Plumb::Composable, #call, nil] A step object to add to the pipeline
       # @param block [Proc, nil] A block to use as a step (if st is nil)
@@ -288,7 +299,7 @@ module Plumb
         end
 
         instance = new(attributes)
-        instance.valid? ? result.valid(instance) : result.invalid(instance, errors: instance.errors.to_h)
+        instance.valid? ? result.valid(instance) : result.invalid(instance, errors: instance.errors)
       end
 
       # Person = Data[:name => String, :age => Integer, title?: String]

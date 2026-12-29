@@ -452,7 +452,7 @@ module Plumb
           # instance is built without running the struct's own schema again.
           build = lambda do |result|
             instance = struct._build_validated(result.value)
-            instance.valid? ? result.valid(instance) : result.invalid(instance, errors: instance.errors.to_h)
+            instance.valid? ? result.valid(instance) : result.invalid(instance, errors: instance.errors)
           end
           Function.new(schema, struct, build, identity: [:struct_decode, struct])
         else

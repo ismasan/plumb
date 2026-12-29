@@ -76,6 +76,70 @@ RSpec.describe Types::Data do
     expect(person.to_h).to eq(name: 'Joe', age: 20)
   end
 
+  describe 'invalid steps' do
+    let(:calls) { [] }
+    let(:period) do
+      seen = calls
+      Class.new(Types::Data) do
+        step do |r|
+          seen << r.value
+          r.value[:from] > r.value[:to] ? r.invalid(errors: 'from must be <= to') : r
+        end
+        step do |r|
+          seen << :second
+          r
+        end
+        attribute :from, Integer, writer: true
+        attribute :to, Integer
+      end
+    end
+    let(:bad) { { from: 2, to: 1 } }
+
+    it 'builds an invalid instance with the step errors, without running later steps' do
+      instance = period.new(bad)
+      expect(instance.valid?).to be false
+      expect(instance.errors).to eq 'from must be <= to'
+      expect(instance.attributes).to eq bad
+      expect(instance.inspect).to include('invalid')
+      expect(calls).to eq [bad]
+    end
+
+    it 'returns an invalid result from .resolve, and raises from .parse' do
+      result = period.resolve(bad)
+      expect(result.valid?).to be false
+      expect(result.value).to be_a(period)
+      expect(result.errors).to eq 'from must be <= to'
+      expect { period.parse(bad) }.to raise_error(Plumb::ParseError, 'from must be <= to')
+    end
+
+    it 'runs steps once when valid' do
+      expect(period.resolve(from: 1, to: 2).valid?).to be true
+      expect(calls).to eq [{ from: 1, to: 2 }, :second]
+    end
+
+    it 'reports errors when nested, and falls through unions' do
+      expect(Types::Hash[period:].resolve(period: bad).errors).to eq(period: 'from must be <= to')
+      expect(Types::Array[period].resolve([bad]).errors).to eq(0 => 'from must be <= to')
+      expect((period | Types::Hash).parse(bad)).to eq bad
+    end
+
+    it 'is invalid even if the step gives no errors' do
+      klass = Class.new(Types::Data) do
+        step(&:invalid)
+        attribute :name, String
+      end
+      expect(klass.new(name: 'Joe').valid?).to be false
+      expect(klass.resolve(name: 'Joe').valid?).to be false
+    end
+
+    it 'does not allow writing attributes, and leaves the input unfrozen' do
+      instance = period.new(bad)
+      expect { instance.from = 0 }.to raise_error(FrozenError)
+      expect(instance.valid?).to be false
+      expect(bad).not_to be_frozen
+    end
+  end
+
   specify 'inheriting steps' do
     parent = Class.new(Types::Data) do
       step Types::SymbolizedHash

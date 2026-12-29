@@ -799,6 +799,16 @@ module CodecSpecTypes
         expect((JSONCodec >> stepped).parse({ 'on' => '2024-01-01' }).note).to eq('stepped')
       end
 
+      it 'returns an invalid result when a struct step fails' do
+        stepped = Class.new(Types::Data) do
+          step { |result| result.invalid(errors: 'nope') }
+          attribute :on, Types::Date
+        end
+        result = (JSONCodec >> stepped).resolve({ 'on' => '2024-01-01' })
+        expect(result.valid?).to be(false)
+        expect(result.errors).to eq('nope')
+      end
+
       it 'recurses into nested structs, arrays of structs, defaults and encoder-matched attributes' do
         encoded = {
           'title' => 'Core',

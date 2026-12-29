@@ -1717,6 +1717,26 @@ person.name # => 'JOE'
 person.last_name # => 'BLOGGS'
 ```
 
+If a step returns an invalid result, processing halts there: attributes are not validated, and the struct is invalid with the step's errors.
+
+```ruby
+class Period < Types::Data
+  step do |r|
+    r.value[:from] > r.value[:to] ? r.invalid(errors: 'from must be <= to') : r
+  end
+
+  attribute :from, Date
+  attribute :to, Date
+end
+
+period = Period.new(from: Date.new(2024, 2, 1), to: Date.new(2024, 1, 1))
+period.valid? # => false
+period.errors # => 'from must be <= to'
+
+# As with any other type, .resolve returns an invalid result and .parse raises
+Period.resolve(from: Date.new(2024, 2, 1), to: Date.new(2024, 1, 1)).errors # => 'from must be <= to'
+```
+
 A Data class steps are inherited to its child classes.
 
 ### Inheritance
