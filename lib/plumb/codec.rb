@@ -451,8 +451,7 @@ module Plumb
           # The rewritten schema has validated and converted every field, so the
           # instance is built without running the struct's own schema again.
           build = lambda do |result|
-            instance = struct._build_validated(result.value)
-            instance.valid? ? result.valid(instance) : result.invalid(instance, errors: instance.errors)
+            struct._result_for(result, struct._build_validated(result.value))
           end
           Function.new(schema, struct, build, identity: [:struct_decode, struct])
         else

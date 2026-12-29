@@ -62,7 +62,7 @@ RSpec.describe Types::Data do
     expect(instance.brand).to eq 'Acme'
   end
 
-  specify '.step' do
+  specify '.step is an alias of .before' do
     klass = Class.new(Types::Data) do
       step Types::SymbolizedHash
       attribute :name, String
@@ -76,16 +76,16 @@ RSpec.describe Types::Data do
     expect(person.to_h).to eq(name: 'Joe', age: 20)
   end
 
-  describe 'invalid steps' do
+  describe 'invalid .before steps' do
     let(:calls) { [] }
     let(:period) do
       seen = calls
       Class.new(Types::Data) do
-        step do |r|
+        before do |r|
           seen << r.value
           r.value[:from] > r.value[:to] ? r.invalid(errors: 'from must be <= to') : r
         end
-        step do |r|
+        before do |r|
           seen << :second
           r
         end
@@ -98,7 +98,7 @@ RSpec.describe Types::Data do
     it 'builds an invalid instance with the step errors, without running later steps' do
       instance = period.new(bad)
       expect(instance.valid?).to be false
-      expect(instance.errors).to eq 'from must be <= to'
+      expect(instance.errors).to eq(base: 'from must be <= to')
       expect(instance.attributes).to eq bad
       expect(instance.inspect).to include('invalid')
       expect(calls).to eq [bad]
@@ -108,8 +108,8 @@ RSpec.describe Types::Data do
       result = period.resolve(bad)
       expect(result.valid?).to be false
       expect(result.value).to be_a(period)
-      expect(result.errors).to eq 'from must be <= to'
-      expect { period.parse(bad) }.to raise_error(Plumb::ParseError, 'from must be <= to')
+      expect(result.errors).to eq(base: 'from must be <= to')
+      expect { period.parse(bad) }.to raise_error(Plumb::ParseError, /from must be <= to/)
     end
 
     it 'runs steps once when valid' do
@@ -118,14 +118,14 @@ RSpec.describe Types::Data do
     end
 
     it 'reports errors when nested, and falls through unions' do
-      expect(Types::Hash[period:].resolve(period: bad).errors).to eq(period: 'from must be <= to')
-      expect(Types::Array[period].resolve([bad]).errors).to eq(0 => 'from must be <= to')
+      expect(Types::Hash[period:].resolve(period: bad).errors).to eq(period: { base: 'from must be <= to' })
+      expect(Types::Array[period].resolve([bad]).errors).to eq(0 => { base: 'from must be <= to' })
       expect((period | Types::Hash).parse(bad)).to eq bad
     end
 
     it 'is invalid even if the step gives no errors' do
       klass = Class.new(Types::Data) do
-        step(&:invalid)
+        before(&:invalid)
         attribute :name, String
       end
       expect(klass.new(name: 'Joe').valid?).to be false
@@ -137,6 +137,168 @@ RSpec.describe Types::Data do
       expect { instance.from = 0 }.to raise_error(FrozenError)
       expect(instance.valid?).to be false
       expect(bad).not_to be_frozen
+    end
+  end
+
+  describe '.after' do
+    let(:calls) { [] }
+    let(:period) do
+      seen = calls
+      Class.new(Types::Data) do
+        after do |r|
+          seen << r.value
+          r.value[:from] > r.value[:to] ? r.invalid(errors: { from: 'must be <= to' }) : r
+        end
+        after { |r| r.value[:to] > 10 ? r.invalid(errors: 'too long') : r }
+        attribute :from, Types::Lax::Integer, writer: true
+        attribute :to, Types::Lax::Integer
+      end
+    end
+
+    it 'runs once with coerced attributes, wherever it is declared' do
+      expect(period.resolve(from: '1', to: '2', other: 1).valid?).to be true
+      expect(calls).to eq [{ from: 1, to: 2 }]
+    end
+
+    it 'collects errors from all steps, with non-Hash ones under :base' do
+      instance = period.new(from: '20', to: '11')
+      expect(instance.valid?).to be false
+      expect(instance.errors).to eq(from: 'must be <= to', base: 'too long')
+      expect(instance.attributes).to eq(from: 20, to: 11)
+
+      result = Types::Hash[period:].resolve(period: { from: '20', to: '11' })
+      expect(result.errors).to eq(period: { from: 'must be <= to', base: 'too long' })
+      expect { period.parse(from: '20', to: '11') }.to raise_error(Plumb::ParseError)
+    end
+
+    it 'is skipped if any attribute is invalid, reporting all attribute errors' do
+      expect(period.new({}).errors.keys).to eq %i[from to]
+      expect(calls).to be_empty
+    end
+
+    it 'keeps all errors for the same key' do
+      klass = Class.new(Types::Data) do
+        attribute :name, String
+        after { |r| r.invalid(errors: 'one') }
+        after { |r| r.invalid(errors: %w[two three]) }
+        after { |r| r.invalid(errors: { name: { a: 1 } }) }
+        after { |r| r.invalid(errors: { name: { b: 2 } }) }
+      end
+      expect(klass.new(name: 'Joe').errors).to eq(base: %w[one two three], name: { a: 1, b: 2 })
+    end
+
+    it 'is invalid even if the step gives no errors' do
+      [nil, {}].each do |errors|
+        klass = Class.new(Types::Data) do
+          attribute :name, String
+          after { |r| r.invalid(errors:) }
+        end
+        expect(klass.resolve(name: 'Joe').valid?).to be false
+      end
+    end
+
+    it 'can change attributes, ignoring values from failed steps' do
+      klass = Class.new(Types::Data) do
+        attribute :name, String
+        after { |r| r.valid(name: r.value[:name].upcase) }
+        after { |r| r.invalid({ name: 'nope' }, errors: 'failed') }
+        after { |r| r.valid(name: "#{r.value[:name]}!") }
+      end
+      expect(klass.new(name: 'Joe').name).to eq 'JOE!'
+    end
+
+    it 'accepts types and callable objects' do
+      callable = Class.new { def call(result) = result.valid(result.value.merge(b: 2)) }.new
+      klass = Class.new(Types::Data) do
+        attribute :a, Integer
+        attribute? :b, Integer
+        after Types::Hash[a: Types::Integer[..10]]
+        after callable
+      end
+      expect(klass.new(a: 1).to_h).to eq(a: 1, b: 2)
+      expect(klass.new(a: 11).errors).to eq(a: 'Must be within ..10')
+    end
+
+    it 'merges returned values, keeping attributes that a Hash type leaves out' do
+      klass = Class.new(Types::Data) do
+        attribute :a, Integer
+        attribute :b, Integer
+        after Types::Hash[a: Types::Integer[..10]]
+      end
+      expect(klass.new(a: 1, b: 2).to_h).to eq(a: 1, b: 2)
+    end
+
+    it 'does not share the returned Hash with writers' do
+      shared = { a: 5 }
+      frozen = { a: 5 }.freeze
+      [shared, frozen].each do |returned|
+        klass = Class.new(Types::Data) do
+          attribute :a, Integer, writer: true
+          after { |r| r.valid(returned) }
+        end
+        instance = klass.new(a: 1)
+        instance.a = 3
+        expect(instance.a).to eq 3
+        expect(returned).to eq(a: 5)
+      end
+    end
+
+    it 'keeps invalid instances invalid when resolved again or nested' do
+      bad = period.new(from: 2, to: 1)
+      result = period.resolve(bad)
+      expect(result.valid?).to be false
+      expect(result.value).to be bad
+      expect(result.errors).to eq(from: 'must be <= to')
+
+      klass = period
+      outer = Class.new(Types::Data) do
+        attribute :name, String
+        attribute :period, klass
+      end
+      copy = outer.new(name: 'a', period: { from: 2, to: 1 }).with(name: 'b')
+      expect(copy.errors).to eq(period: { from: 'must be <= to' })
+    end
+
+    it 'runs again in #with' do
+      expect(period.new(from: 1, to: 2).with(from: 3).errors).to eq(from: 'must be <= to')
+    end
+
+    it 'raises if a step returns a valid non-Hash' do
+      klass = Class.new(Types::Data) do
+        attribute :name, String
+        after { |r| r.valid(1) }
+      end
+      expect { klass.new(name: 'Joe') }.to raise_error(ArgumentError, /after steps must return a Hash/)
+    end
+
+    it 'does not allow writing attributes if steps failed or were skipped' do
+      [{ from: 2, to: 1 }, { from: 'nope', to: 1 }].each do |attrs|
+        instance = period.new(attrs)
+        expect { instance.from = 0 }.to raise_error(FrozenError)
+        expect(instance.valid?).to be false
+      end
+
+      instance = period.new(from: 1, to: 3)
+      instance.from = 2
+      expect(instance.from).to eq 2
+    end
+
+    it 'is inherited, running after the child attributes and before its steps' do
+      seen = []
+      parent = Class.new(Types::Data) do
+        attribute :a, Types::Lax::Integer
+        after { |r| seen << [:parent, r.value]; r }
+      end
+      child = Class.new(parent) do
+        attribute :b, Types::Lax::Integer
+        after { |r| seen << [:child, r.value]; r }
+      end
+      child.new(a: '1', b: '2')
+      expect(seen).to eq [[:parent, { a: 1, b: 2 }], [:child, { a: 1, b: 2 }]]
+
+      seen.clear
+      parent.new(a: '1')
+      expect(seen).to eq [[:parent, { a: 1 }]]
     end
   end
 

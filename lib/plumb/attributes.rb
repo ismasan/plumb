@@ -137,7 +137,12 @@ module Plumb
 
     def initialize(attrs = {})
       result = self.class._pipeline.resolve(attrs)
-      result.valid? ? assign_attributes(result.value) : halt_with(result)
+      if result.valid?
+        assign_attributes(result.value)
+        run_after_steps
+      else
+        halt_with(result)
+      end
       freeze
     end
 
@@ -146,7 +151,7 @@ module Plumb
     end
 
     # @return [Boolean]
-    def valid? = !@halted && (!errors || errors.none?)
+    def valid? = !errors || errors.empty?
 
     # @param attrs [Hash]
     # @return [Plumb::Attributes]
@@ -198,18 +203,56 @@ module Plumb
 
     def prepare_attributes(attrs) = attrs
 
-    # A step failed, so the schema never ran. Step errors can be any shape, even nil,
-    # hence the flag. Attributes are frozen: writing one can't fix a failed step.
+    # A before step failed, so the schema never ran.
+    # Attributes are frozen: writing one can't fix a failed step.
     def halt_with(result)
-      @halted = true
-      @errors = result.errors
+      @errors = step_errors(result)
       @attributes = (result.value.is_a?(::Hash) ? result.value.dup : {}).freeze
+    end
+
+    # Every step runs, so that all errors are collected. A failed step's returned value is
+    # ignored, but in-place changes to the Hash it was given are not undone.
+    def run_after_steps
+      steps = self.class._after_steps
+      return if steps.empty?
+
+      if valid?
+        steps.each do |step|
+          # A fresh Result per step: built-in types flip theirs in place.
+          result = step.call(Result.valid(@attributes))
+          if result.invalid?
+            @errors = merge_errors(@errors, step_errors(result))
+          elsif result.value.is_a?(::Hash)
+            # Merged, as Hash types drop undeclared keys, and the step may not own its Hash.
+            @attributes = @attributes.merge(result.value) unless result.value.equal?(@attributes)
+          else
+            raise ArgumentError, "after steps must return a Hash of attributes, got #{result.value.inspect}"
+          end
+        end
+      end
+      # Writers don't run failed or skipped steps again, so they can't make this valid.
+      @attributes = @attributes.dup.freeze unless valid?
+    end
+
+    # Never empty, as #valid? relies on it.
+    def step_errors(result)
+      errors = result.errors
+      errors.is_a?(::Hash) && errors.any? ? errors : { base: errors }
+    end
+
+    def merge_errors(left, right)
+      left.merge(right) do |_, a, b|
+        next merge_errors(a, b) if a.is_a?(::Hash) && b.is_a?(::Hash)
+
+        [a, b].flatten(1)
+      end
     end
 
     # @see ._build_validated
     def _assign_validated(attrs)
       @errors = {}
       @attributes = prepare_attributes(attrs)
+      run_after_steps
       freeze
     end
 
@@ -222,10 +265,19 @@ module Plumb
         @_pipeline || Plumb::Types::Any
       end
 
+      def _set_after_steps(steps)
+        @_after_steps = steps
+      end
+
+      def _after_steps
+        @_after_steps || BLANK_ARRAY
+      end
+
       # Add a step to the processing pipeline that runs before attribute validation.
       # This allows you to transform or validate the input data before it's assigned to attributes.
       # An invalid step halts: attributes are not validated, and the instance (or result)
-      # is invalid with the step's errors.
+      # is invalid with the step's errors (under :base, unless they are a Hash).
+      # Aliased as .step
       #
       # @param st [Plumb::Composable, #call, nil] A step object to add to the pipeline
       # @param block [Proc, nil] A block to use as a step (if st is nil)
@@ -235,7 +287,7 @@ module Plumb
       #   class Person
       #     include Plumb::Attributes
       #
-      #     step { |result| result.valid(result.value.transform_keys(&:to_sym)) }
+      #     before { |result| result.valid(result.value.transform_keys(&:to_sym)) }
       #     attribute :name, Types::String
       #   end
       #
@@ -243,7 +295,7 @@ module Plumb
       #   class Person
       #     include Plumb::Attributes
       #
-      #     step do |result|
+      #     before do |result|
       #       if result.value[:name].nil?
       #         result.invalid(errors: 'Name is required')
       #       else
@@ -252,8 +304,35 @@ module Plumb
       #     end
       #     attribute :name, Types::String
       #   end
-      def step(st = nil, &block)
+      def before(st = nil, &block)
         @_pipeline = _pipeline >> (st || block)
+        self
+      end
+
+      alias step before
+
+      # Add a step that runs after attribute validation, with the Hash of coerced attributes.
+      # Skipped unless all attributes are valid. All after steps run, even if one fails,
+      # and their errors are merged. Non-Hash errors go under :base.
+      # The returned Hash is merged into the attributes, and not validated against the schema again.
+      #
+      # @param st [Plumb::Composable, #call, nil] A step object
+      # @param block [Proc, nil] A block to use as a step (if st is nil)
+      # @return [Class] Returns self for method chaining
+      #
+      # @example
+      #   class Period
+      #     include Plumb::Attributes
+      #
+      #     attribute :from, Types::Date
+      #     attribute :to, Types::Date
+      #
+      #     after do |r|
+      #       r.value[:from] > r.value[:to] ? r.invalid(errors: { from: 'must be <= to' }) : r
+      #     end
+      #   end
+      def after(st = nil, &block)
+        @_after_steps = [*_after_steps, Composable.wrap(st || block)].freeze
         self
       end
 
@@ -263,6 +342,7 @@ module Plumb
 
       def inherited(subclass)
         subclass._set_pipeline _pipeline
+        subclass._set_after_steps _after_steps
         _schema._schema.each do |key, type|
           subclass.attribute(key, type)
         end
@@ -274,8 +354,8 @@ module Plumb
       # An instance from attributes already validated against this struct's schema —
       # a codec decoder's output — without validating again, which would re-run
       # converting fields on converted values. Skips #initialize; #prepare_attributes
-      # still runs. Override it when building needs more. A struct with pipeline
-      # steps (see .step) is built by #new, as the steps expect.
+      # and .after steps still run. Override it when building needs more. A struct with
+      # .before steps is built by #new, as the steps expect.
       # @param attrs [Hash] validated, and owned by the new instance
       # @return [Plumb::Attributes]
       def _build_validated(attrs)
@@ -288,7 +368,7 @@ module Plumb
       # @param result [Plumb::Result]
       # @return [Plumb::Result]
       def call(result)
-        return result if result.value.is_a?(self)
+        return _result_for(result, result.value) if result.value.is_a?(self)
         return result.invalid(errors: MUST_BE_HASH) unless result.value.respond_to?(:to_h)
 
         # Some #to_h implementations reject malformed contents; treat that as invalid input.
@@ -298,7 +378,13 @@ module Plumb
           return result.invalid(errors: MUST_BE_HASH)
         end
 
-        instance = new(attributes)
+        _result_for(result, new(attributes))
+      end
+
+      # @param result [Plumb::Result]
+      # @param instance [Plumb::Attributes]
+      # @return [Plumb::Result] carrying the instance, its validity and errors
+      def _result_for(result, instance)
         instance.valid? ? result.valid(instance) : result.invalid(instance, errors: instance.errors)
       end
 
