@@ -368,7 +368,7 @@ module Plumb
       # @param result [Plumb::Result]
       # @return [Plumb::Result]
       def call(result)
-        return _result_for(result, result.value) if result.value.is_a?(self)
+        return result if result.value.is_a?(self)
         return result.invalid(errors: MUST_BE_HASH) unless result.value.respond_to?(:to_h)
 
         # Some #to_h implementations reject malformed contents; treat that as invalid input.

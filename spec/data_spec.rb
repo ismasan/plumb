@@ -243,20 +243,21 @@ RSpec.describe Types::Data do
       end
     end
 
-    it 'keeps invalid instances invalid when resolved again or nested' do
+    it 'passes existing instances through, even if invalid' do
       bad = period.new(from: 2, to: 1)
       result = period.resolve(bad)
-      expect(result.valid?).to be false
+      expect(result.valid?).to be true
       expect(result.value).to be bad
-      expect(result.errors).to eq(from: 'must be <= to')
+      expect((period | Types::Data[name?: String]).resolve(bad).value).to be bad
+    end
 
-      klass = period
-      outer = Class.new(Types::Data) do
-        attribute :name, String
-        attribute :period, klass
-      end
-      copy = outer.new(name: 'a', period: { from: 2, to: 1 }).with(name: 'b')
-      expect(copy.errors).to eq(period: { from: 'must be <= to' })
+    it 'encodes what an invalid instance holds, with its errors' do
+      address = Types::Data[street: String, number: Integer]
+      person = Types::Data[name: String, address: address]
+      result = (person >> Plumb::Codec::Forms).resolve(person.new(address: { number: 1 }))
+      expect(result.valid?).to be false
+      expect(result.value).to eq('address' => { 'number' => '1' })
+      expect(result.errors).to eq('name' => 'Must be a String', 'address' => { 'street' => 'Must be a String' })
     end
 
     it 'runs again in #with' do
@@ -299,47 +300,6 @@ RSpec.describe Types::Data do
       seen.clear
       parent.new(a: '1')
       expect(seen).to eq [[:parent, { a: 1 }]]
-    end
-  end
-
-  describe 'invalid instances in unions' do
-    let(:address) { Types::Data[street: String, number: Integer] }
-    let(:bank) { Types::Data[iban: String] }
-    let(:loose) { Types::Data[iban?: String] }
-    let(:bad) { address.new(number: 1) }
-
-    it 'keeps the instance and its errors, instead of building another struct from it' do
-      [
-        address | bank,
-        bank | address,
-        address | loose,
-        Types::Nil | address | loose,
-        Types::Nil | (address | loose),
-        address.nullable,
-        (address | loose).metadata(title: 'a'),
-        Types::Nil | Types::Integer | bank | address | loose
-      ].each do |union|
-        result = union.resolve(bad)
-        expect(result.valid?).to be false
-        expect(result.value).to be bad
-        expect(result.errors).to eq bad.errors
-      end
-    end
-
-    it 'keeps the instance in attributes, and when copied' do
-      struct = Types::Data[name: String, place: address | loose]
-      instance = struct.new(name: 'a', place: bad)
-      expect(instance.place).to be bad
-      expect(instance.errors).to eq(place: bad.errors)
-      expect(instance.with(name: 'b').place).to be bad
-    end
-
-    it 'still tries every branch for valid instances and for hashes' do
-      union = address | loose
-      other = bank.new(iban: 'x')
-      expect(union.parse(other)).to eq loose.new(iban: 'x')
-      expect(union.parse(iban: 'x')).to eq loose.new(iban: 'x')
-      expect(union.parse(address.new(street: 'a', number: 1))).to be_a(address)
     end
   end
 

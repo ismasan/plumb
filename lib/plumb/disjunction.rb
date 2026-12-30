@@ -99,7 +99,7 @@ module Plumb
       original = result.value
 
       left_result = @left.call(result)
-      return left_result if left_result.valid? || Disjunction.own_struct?(left_result, original)
+      return left_result if left_result.valid?
 
       # Capture left's errors before reusing the cursor — if @left mutated
       # `result` in place, `left_result` IS `result` and the reset below would
@@ -107,7 +107,7 @@ module Plumb
       left_raw = left_result.errors
 
       right_result = @right.call(result.reset(original))
-      return right_result if right_result.valid? || Disjunction.own_struct?(right_result, original)
+      return right_result if right_result.valid?
 
       # Both branches failed. Combine the two error sets, then reuse right's
       # already-invalid cursor in place rather than allocating another — a union can
@@ -115,19 +115,6 @@ module Plumb
       # #invalid! overwrites it.
       merged = Disjunction.merge_errors(left_raw, right_result.errors)
       right_result.invalid!(errors: merged)
-    end
-
-    # Did a branch fail because the input is an invalid instance of its own struct class?
-    # Then the input is that struct, and no other branch should try it: another struct
-    # would build itself from the instance's attributes, losing or misreading them.
-    #
-    # A struct type is the only one to answer with the instance's own errors, and any
-    # wrapper or nested union passes that result on.
-    #
-    # @param result [Result] a branch's result
-    # @param input [Object] the value it was given
-    def self.own_struct?(result, input)
-      input.is_a?(Plumb::Attributes) && result.value.equal?(input) && result.errors.equal?(input.errors)
     end
 
     # Combining the errors of failed ALTERNATIVES is a monoid: `nil` is the identity,
@@ -168,7 +155,7 @@ module Plumb
         i = 0
         while i < candidates.size
           r = candidates[i].call(i.zero? ? result : result.reset(original))
-          return r if r.valid? || Disjunction.own_struct?(r, original)
+          return r if r.valid?
 
           i += 1
         end

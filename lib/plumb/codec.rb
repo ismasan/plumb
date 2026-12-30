@@ -98,27 +98,6 @@ module Plumb
         [self >> type, type >> self]
       end
 
-      # An encoder that also takes invalid instances of a struct, eg. to render a form
-      # for a half-filled one. Valid instances encode as they do with `type >> codec`.
-      #
-      #   encoder = Plumb::Codec::Forms.partial_encoder(Person)
-      #   result = encoder.resolve(Person.new(name: 'Joe'))
-      #   result.value  # => { 'name' => 'Joe' }
-      #   result.valid? # => false
-      #   result.errors # => { age: 'Must be a Integer' }
-      #
-      # Attributes that aren't set are left out, and values that can't be encoded are kept
-      # as they are. This applies to nested structs too. An invalid instance always gives
-      # an invalid result, so #parse still raises.
-      #
-      # A custom Encoder for a struct is called with the invalid instance, so its #encode
-      # can get nil attributes. If it raises, that struct is kept as it is.
-      #
-      # @param type [Class<Plumb::Attributes>] a struct class
-      # @return [Composable]
-      # @raise [ArgumentError] if the type is not a struct class
-      def partial_encoder(type) = PartialEncoding.build(type, self)
-
       # Encode direction, reached when the codec is the RIGHT operand
       # (`Person >> JSONCodec` — see Composable.resolve_operand): build an encode
       # rewrite of what `left` produces. Composable#>> then composes
