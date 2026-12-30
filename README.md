@@ -2175,6 +2175,19 @@ company = decoder.parse({ name: 'ACME', founded: '2024-01-01' }) # => #<Company 
 encoder.parse(company) # => { name: 'ACME', founded: '2024-01-01' }
 ```
 
+Encoding an invalid struct instance fails, and gives back the instance itself. To encode what it holds so far, for example to render a form for a half-filled struct, use `Codec.partial_encoder`:
+
+```ruby
+encoder = JSONCodec.partial_encoder(Company)
+result = encoder.resolve(Company.new(name: 'ACME'))
+result.value # => { 'name' => 'ACME' }
+result.valid? # => false
+result.errors # => { founded: 'Must be a Date' }
+encoder.parse(Company.new(name: 'ACME')) # raises Plumb::ParseError
+```
+
+Attributes that aren't set are left out, and values that can't be encoded are kept as they are, at any depth. Valid instances encode as usual. A custom encoder for a struct is called with the invalid instance, so its `#encode` can get `nil` attributes. If it raises, that struct is kept as it is.
+
 A field whose type is a **converting step** — a `#transform`/`#build` Function, a [`Plumb::Implementation`](#include-plumbimplementationinput--output-to-declare-a-class-types), a struct class — is decoded by rewriting what it *accepts* and putting that in front of it, so the step is fed the decoded value. A `Types::Data` class is one such node (`Hash[…] -> Person`); so is a hand-written equivalent, and both are handled the same way:
 
 ```ruby
