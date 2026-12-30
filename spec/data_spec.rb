@@ -302,6 +302,47 @@ RSpec.describe Types::Data do
     end
   end
 
+  describe 'invalid instances in unions' do
+    let(:address) { Types::Data[street: String, number: Integer] }
+    let(:bank) { Types::Data[iban: String] }
+    let(:loose) { Types::Data[iban?: String] }
+    let(:bad) { address.new(number: 1) }
+
+    it 'keeps the instance and its errors, instead of building another struct from it' do
+      [
+        address | bank,
+        bank | address,
+        address | loose,
+        Types::Nil | address | loose,
+        Types::Nil | (address | loose),
+        address.nullable,
+        (address | loose).metadata(title: 'a'),
+        Types::Nil | Types::Integer | bank | address | loose
+      ].each do |union|
+        result = union.resolve(bad)
+        expect(result.valid?).to be false
+        expect(result.value).to be bad
+        expect(result.errors).to eq bad.errors
+      end
+    end
+
+    it 'keeps the instance in attributes, and when copied' do
+      struct = Types::Data[name: String, place: address | loose]
+      instance = struct.new(name: 'a', place: bad)
+      expect(instance.place).to be bad
+      expect(instance.errors).to eq(place: bad.errors)
+      expect(instance.with(name: 'b').place).to be bad
+    end
+
+    it 'still tries every branch for valid instances and for hashes' do
+      union = address | loose
+      other = bank.new(iban: 'x')
+      expect(union.parse(other)).to eq loose.new(iban: 'x')
+      expect(union.parse(iban: 'x')).to eq loose.new(iban: 'x')
+      expect(union.parse(address.new(street: 'a', number: 1))).to be_a(address)
+    end
+  end
+
   specify 'inheriting steps' do
     parent = Class.new(Types::Data) do
       step Types::SymbolizedHash
